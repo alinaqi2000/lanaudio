@@ -1,0 +1,8 @@
+/target
+
+# local agent config — not part of the project
+AGENTS.md
+.devin/
+.claude/
+.cursor/
+.agents/
