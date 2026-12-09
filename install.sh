@@ -11,12 +11,28 @@ set -euo pipefail
 
 ROLE="${1:-}"
 if [[ "$ROLE" != "send" && "$ROLE" != "recv" ]]; then
-    echo "usage: $0 send|recv"
+    echo "usage: $0 send|recv [extra lanaudio args]"
     echo
     echo "  send  - run on the machine whose audio you want to hear elsewhere"
     echo "  recv  - run on the machine with your earphones"
+    echo
+    echo "extra args are baked into the service, e.g.:"
+    echo "  $0 recv --mode quality"
     exit 1
 fi
+shift
+
+# daemonizing inside a systemd service is meaningless - the service already
+# is the background mode - and it would break systemd's process tracking.
+for a in "$@"; do
+    case "$a" in
+        -d|--daemon)
+            echo "note: -d/--daemon does not apply to the service - it already runs in the background."
+            echo "the flag only matters for manual runs."
+            exit 1
+            ;;
+    esac
+done
 
 cd "$(dirname "$0")"
 
@@ -36,7 +52,10 @@ trap - EXIT
 
 echo "==> installing systemd user service lanaudio-$ROLE"
 mkdir -p ~/.config/systemd/user
-cp "systemd/lanaudio-$ROLE.service" ~/.config/systemd/user/
+exec_line="ExecStart=%h/.local/bin/lanaudio $ROLE"
+for a in "$@"; do exec_line+=" $a"; done
+sed "s|^ExecStart=.*|$exec_line|" "systemd/lanaudio-$ROLE.service" > ~/.config/systemd/user/"lanaudio-$ROLE.service"
+if [[ $# -gt 0 ]]; then echo "   with args: $*"; fi
 systemctl --user daemon-reload
 systemctl --user enable "lanaudio-$ROLE.service" 2>/dev/null
 if systemctl --user is-active --quiet "lanaudio-$ROLE.service"; then
