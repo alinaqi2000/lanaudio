@@ -24,6 +24,10 @@ journalctl --user -u lanaudio-recv -f   # watch logs
 systemctl --user restart lanaudio-send  # restart after changing output device
 ```
 
+Re-run `./install.sh` any time to upgrade — it replaces the binary
+atomically (safe while running) and restarts the service. To remove
+everything: `./uninstall.sh`.
+
 ## Two modes
 
 | | `--mode lowlat` (default) | `--mode quality` |
