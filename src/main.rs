@@ -10,6 +10,7 @@ mod list;
 mod proto;
 mod recv;
 mod send;
+mod stop;
 mod util;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -131,6 +132,9 @@ enum Cmd {
         daemon: bool,
     },
 
+    /// Stop everything: services, daemonized instances, and manual runs.
+    Stop,
+
     /// Scan the LAN for machines running `lanaudio send` and print them.
     List {
         /// UDP control port to scan on
@@ -221,6 +225,7 @@ fn main() {
                 sink,
             })
         }
+        Cmd::Stop => stop::run(),
         Cmd::List {
             control_port,
             timeout,
