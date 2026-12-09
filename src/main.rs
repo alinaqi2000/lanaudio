@@ -163,7 +163,10 @@ fn detach(role: &str) {
             .expect("failed to open log file")
     };
 
-    println!("detaching; logs in {}, stop with: lanaudio stop", log_path.display());
+    println!(
+        "detaching; logs in {}, stop with: lanaudio stop",
+        log_path.display()
+    );
     daemonize::Daemonize::new()
         .stdout(open())
         .stderr(open())
@@ -191,10 +194,10 @@ fn main() {
                 detach("send");
             }
             send::run(
-            control_port,
-            announce_addr,
-            announce_port,
-            to,
+                control_port,
+                announce_addr,
+                announce_port,
+                to,
                 name,
                 source,
                 stats_interval,
@@ -215,12 +218,12 @@ fn main() {
                 detach("recv");
             }
             recv::run(recv::RecvConfig {
-            control_port,
-            audio_port,
-            mode: mode.into(),
-            sender_filter: sender,
-            latency_ms,
-            buffer_ms,
+                control_port,
+                audio_port,
+                mode: mode.into(),
+                sender_filter: sender,
+                latency_ms,
+                buffer_ms,
                 stats_interval,
                 sink,
             })
