@@ -59,6 +59,8 @@ pub fn run(
     source: Option<String>,
     stats_interval: u64,
 ) -> ! {
+    util::ensure_single_instance("send", &control_port.to_string());
+
     let shared = Arc::new(Shared {
         udp_subs: Mutex::new(HashMap::new()),
         tcp_subs: Mutex::new(HashMap::new()),

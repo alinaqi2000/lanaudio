@@ -170,6 +170,8 @@ pub fn run(cfg: RecvConfig) -> ! {
         stats_interval,
         sink,
     } = cfg;
+    util::ensure_single_instance("recv", &format!("{control_port}-{audio_port}"));
+
     let control = util::bind_control_socket(control_port)
         .unwrap_or_else(|e| panic!("failed to set up control socket: {e}"));
     control

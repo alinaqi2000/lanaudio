@@ -11,6 +11,7 @@ libpulse-binding = "2"
 clap = { version = "4", features = ["derive"] }
 socket2 = { version = "0.5", features = ["all"] }
 daemonize = "0.5.0"
+libc = "0.2.191"
 
 [profile.release]
 opt-level = 3

@@ -147,17 +147,9 @@ enum Cmd {
 /// file under the XDG state dir. The systemd services are the primary way to
 /// run in the background; this is for quick manual use.
 fn detach(role: &str) {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME not set"))
-                .join(".local/state")
-        });
-    let dir = base.join("lanaudio");
+    let dir = util::state_dir();
     std::fs::create_dir_all(&dir).expect("failed to create state dir");
     let log_path = dir.join(format!("{role}.log"));
-    let pid_path = dir.join(format!("{role}.pid"));
 
     let open = || {
         std::fs::OpenOptions::new()
@@ -167,9 +159,8 @@ fn detach(role: &str) {
             .expect("failed to open log file")
     };
 
-    println!("detaching; logs in {}, stop with: kill $(cat {})", log_path.display(), pid_path.display());
+    println!("detaching; logs in {}, stop with: lanaudio stop", log_path.display());
     daemonize::Daemonize::new()
-        .pid_file(&pid_path)
         .stdout(open())
         .stderr(open())
         .start()
