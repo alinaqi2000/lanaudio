@@ -82,6 +82,10 @@ enum Cmd {
         /// Seconds between stats log lines (0 disables)
         #[arg(long, default_value_t = 30)]
         stats_interval: u64,
+
+        /// Detach into the background (logs go to ~/.local/state/lanaudio/)
+        #[arg(short, long)]
+        daemon: bool,
     },
 
     /// Run on the listening machine: discover a sender, subscribe to it,
@@ -121,6 +125,10 @@ enum Cmd {
         /// Seconds between stats log lines (0 disables)
         #[arg(long, default_value_t = 30)]
         stats_interval: u64,
+
+        /// Detach into the background (logs go to ~/.local/state/lanaudio/)
+        #[arg(short, long)]
+        daemon: bool,
     },
 
     /// Scan the LAN for machines running `lanaudio send` and print them.
@@ -135,6 +143,42 @@ enum Cmd {
     },
 }
 
+/// Detach into the background: fork, new session, stdio redirected to a log
+/// file under the XDG state dir. The systemd services are the primary way to
+/// run in the background; this is for quick manual use.
+fn detach(role: &str) {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME not set"))
+                .join(".local/state")
+        });
+    let dir = base.join("lanaudio");
+    std::fs::create_dir_all(&dir).expect("failed to create state dir");
+    let log_path = dir.join(format!("{role}.log"));
+    let pid_path = dir.join(format!("{role}.pid"));
+
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .expect("failed to open log file")
+    };
+
+    println!("detaching; logs in {}, stop with: kill $(cat {})", log_path.display(), pid_path.display());
+    daemonize::Daemonize::new()
+        .pid_file(&pid_path)
+        .stdout(open())
+        .stderr(open())
+        .start()
+        .unwrap_or_else(|e| {
+            eprintln!("failed to detach: {e}");
+            std::process::exit(1);
+        });
+}
+
 fn main() {
     let cli = Cli::parse();
     match cli.cmd {
@@ -146,15 +190,21 @@ fn main() {
             name,
             source,
             stats_interval,
-        } => send::run(
+            daemon,
+        } => {
+            if daemon {
+                detach("send");
+            }
+            send::run(
             control_port,
             announce_addr,
             announce_port,
             to,
-            name,
-            source,
-            stats_interval,
-        ),
+                name,
+                source,
+                stats_interval,
+            )
+        }
         Cmd::Recv {
             control_port,
             audio_port,
@@ -164,16 +214,22 @@ fn main() {
             buffer_ms,
             sink,
             stats_interval,
-        } => recv::run(recv::RecvConfig {
+            daemon,
+        } => {
+            if daemon {
+                detach("recv");
+            }
+            recv::run(recv::RecvConfig {
             control_port,
             audio_port,
             mode: mode.into(),
             sender_filter: sender,
             latency_ms,
             buffer_ms,
-            stats_interval,
-            sink,
-        }),
+                stats_interval,
+                sink,
+            })
+        }
         Cmd::List {
             control_port,
             timeout,
