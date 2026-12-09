@@ -38,7 +38,13 @@ echo "==> installing systemd user service lanaudio-$ROLE"
 mkdir -p ~/.config/systemd/user
 cp "systemd/lanaudio-$ROLE.service" ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now "lanaudio-$ROLE.service"
+systemctl --user enable "lanaudio-$ROLE.service" 2>/dev/null
+if systemctl --user is-active --quiet "lanaudio-$ROLE.service"; then
+    echo "==> restarting service to pick up the new binary"
+    systemctl --user restart "lanaudio-$ROLE.service"
+else
+    systemctl --user start "lanaudio-$ROLE.service"
+fi
 
 # user services normally run only while logged in; linger keeps them alive
 # across logins so audio works before/without a desktop session.
