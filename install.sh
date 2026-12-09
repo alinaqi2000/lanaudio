@@ -25,7 +25,14 @@ cargo build --release
 
 echo "==> installing to ~/.local/bin"
 mkdir -p ~/.local/bin
-cp target/release/lanaudio ~/.local/bin/lanaudio
+# Write beside the target and rename over it: overwriting a binary that is
+# being executed fails with ETXTBSY ("text file busy"), while rename() swaps
+# the directory entry atomically and the running process keeps the old inode.
+tmp=~/.local/bin/.lanaudio.new
+trap 'rm -f "$tmp"' EXIT
+install -m 755 target/release/lanaudio "$tmp"
+mv -f "$tmp" ~/.local/bin/lanaudio
+trap - EXIT
 
 echo "==> installing systemd user service lanaudio-$ROLE"
 mkdir -p ~/.config/systemd/user
