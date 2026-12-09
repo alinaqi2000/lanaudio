@@ -28,6 +28,15 @@ Re-run `./install.sh` any time to upgrade — it replaces the binary
 atomically (safe while running) and restarts the service. To remove
 everything: `./uninstall.sh`.
 
+The systemd services are how it is meant to run — they start at boot and
+survive logout. For a quick manual run without a service, detach with `-d`:
+
+```bash
+lanaudio recv -d     # returns immediately, keeps running in background
+lanaudio send -d     # logs in ~/.local/state/lanaudio/, stop with:
+                     # kill $(cat ~/.local/state/lanaudio/recv.pid)
+```
+
 ## Two modes
 
 | | `--mode lowlat` (default) | `--mode quality` |
