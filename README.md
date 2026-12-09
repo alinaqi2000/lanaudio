@@ -85,7 +85,11 @@ blocks UDP broadcast entirely ("client isolation"), use fixed-target mode:
 ## Tuning
 
 - `--latency-ms` — jitter buffer target (default 20 lowlat / 100 quality).
-  Raise it on a lossy network, lower it for tighter sync.
+  Raise it on a lossy network, lower it for tighter sync. On a bad WiFi
+  link quality mode needs depth to stay lossless: 300–400 ms absorbs even
+  severe congestion spikes — latency is fixed and irrelevant for music.
+  Diagnose your link with `ping -c 30 <pc-ip>`: anything above a percent or
+  two of loss is a network problem no software can fix at the source.
 - Watch the receiver's stats line: `concealed=` should climb slowly or not at
   all. In quality mode it stays at 0.
 
