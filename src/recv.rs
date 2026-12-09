@@ -31,8 +31,9 @@ pub enum Mode {
     Quality,
 }
 
-/// Slots in the jitter buffer; power of two. 64 chunks = 320 ms of audio.
-const SLOTS: usize = 64;
+/// Slots in the jitter buffer; power of two. 256 chunks = 1.28 s of audio,
+/// so even deep quality-mode buffering never overwrites unconsumed data.
+const SLOTS: usize = 256;
 
 /// Rebuffer after this many consecutive missing chunks (100 ms of silence).
 const RESYNC_AFTER_MISSES: u32 = 20;
