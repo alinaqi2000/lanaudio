@@ -1,0 +1,19 @@
+[package]
+name = "lanaudio"
+version = "0.1.0"
+edition = "2021"
+description = "Low-latency LAN audio streaming: hear one machine's output on another"
+license = "MIT"
+
+[dependencies]
+libpulse-simple-binding = "2"
+libpulse-binding = "2"
+clap = { version = "4", features = ["derive"] }
+socket2 = { version = "0.5", features = ["all"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
