@@ -1,0 +1,17 @@
+[Unit]
+Description=lanaudio sender - streams this machine's output audio to the LAN
+# user service: pipewire lives in the user session
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire-pulse.service
+
+[Service]
+ExecStart=%h/.local/bin/lanaudio send
+Restart=on-failure
+RestartSec=2
+# the capture loop idles at 0% CPU inside a blocking read when nothing plays;
+# these are just belt-and-suspenders
+CPUWeight=20
+MemoryMax=50M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=lanaudio receiver - plays audio streamed from another LAN machine
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire-pulse.service
+
+[Service]
+# add '--mode quality' for a lossless stream at higher latency
+ExecStart=%h/.local/bin/lanaudio recv
+Restart=on-failure
+RestartSec=2
+CPUWeight=20
+MemoryMax=50M
+
+[Install]
+WantedBy=default.target
