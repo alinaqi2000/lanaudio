@@ -16,6 +16,12 @@ On each machine, as a systemd **user** service:
 ./install.sh recv   # on the laptop — the machine with your earphones
 ```
 
+Extra arguments are baked into the service — e.g. lossless mode:
+
+```bash
+./install.sh recv --mode quality
+```
+
 Needs `rust` (build only), `libpulse`, `pipewire-pulse` — the last two are
 already installed on any PipeWire/PulseAudio desktop.
 
@@ -33,8 +39,13 @@ survive logout. For a quick manual run without a service, detach with `-d`:
 
 ```bash
 lanaudio recv -d     # returns immediately, keeps running in background
-lanaudio send -d     # logs in ~/.local/state/lanaudio/, stop with:
-                     # kill $(cat ~/.local/state/lanaudio/recv.pid)
+                     # logs in ~/.local/state/lanaudio/
+```
+
+Stop everything — services, daemons, manual runs — with one command:
+
+```bash
+lanaudio stop
 ```
 
 ## Two modes
@@ -53,9 +64,8 @@ lossless stream. Pick per receiver — one sender serves both kinds at once:
 lanaudio recv --mode quality
 ```
 
-To make the service use quality mode, edit
-`~/.config/systemd/user/lanaudio-recv.service` and add `--mode quality` to
-the `ExecStart` line, then `systemctl --user daemon-reload` and restart it.
+To switch the service to quality mode, reinstall with
+`./install.sh recv --mode quality`.
 
 ## Discovery
 
