@@ -7,8 +7,9 @@
 //!
 //! Playback is paced by the blocking write to the sound server, so consumption
 //! follows the device clock. The jitter buffer absorbs network timing
-//! variance; clock drift between the machines is corrected by rarely skipping
-//! forward a chunk (sender faster) or inserting silence (sender slower).
+//! variance; clock drift between the machines is corrected by occasionally
+//! skipping single chunks (sender faster) or pausing on in-flight chunks
+//! (sender slower) — both inaudible in practice.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -35,6 +36,11 @@ const SLOTS: usize = 64;
 
 /// Rebuffer after this many consecutive missing chunks (100 ms of silence).
 const RESYNC_AFTER_MISSES: u32 = 20;
+
+/// Excess buffer depth (in chunks) tolerated before shedding one chunk per
+/// playback tick. Small frequent time-jumps beat rare large skips when the
+/// two machines' clocks drift apart.
+const DRIFT_MARGIN: i32 = 4;
 
 /// Announcements repeat every 3 s; a sender quieter than this is gone.
 const SENDER_TTL: Duration = Duration::from_secs(10);
@@ -118,6 +124,8 @@ struct Shared {
     missed: AtomicU64,
     resyncs: AtomicU64,
     skip_forwards: AtomicU64,
+    /// Playback ticks spent waiting for a chunk still in flight.
+    starved: AtomicU64,
 }
 
 impl Shared {
@@ -192,6 +200,7 @@ pub fn run(cfg: RecvConfig) -> ! {
         missed: AtomicU64::new(0),
         resyncs: AtomicU64::new(0),
         skip_forwards: AtomicU64::new(0),
+        starved: AtomicU64::new(0),
     });
 
     // Control thread: discovery, selection, UDP subscription renewal.
@@ -377,24 +386,43 @@ pub fn run(cfg: RecvConfig) -> ! {
                 State::Playing { next_seq } => {
                     let fill = seq_diff(high, *next_seq);
                     if fill > high_watermark {
+                        // Hard cap after big stalls: jump back to target.
                         *next_seq = high.wrapping_sub(target_depth as u32);
+                        shared.skip_forwards.fetch_add(1, Ordering::Relaxed);
+                    } else if fill > target_depth + DRIFT_MARGIN {
+                        // Mild excess (clock drift): skip ONE chunk — a 5 ms
+                        // program jump, inaudible — instead of one big skip
+                        // every time the watermark is crossed.
+                        *next_seq = next_seq.wrapping_add(1);
                         shared.skip_forwards.fetch_add(1, Ordering::Relaxed);
                     }
                     let chunk = shared.buf.lock().unwrap().consume(*next_seq);
-                    *next_seq = next_seq.wrapping_add(1);
                     match chunk {
                         Some(data) => {
+                            *next_seq = next_seq.wrapping_add(1);
                             consecutive_misses = 0;
                             shared.played.fetch_add(1, Ordering::Relaxed);
                             data
                         }
                         None => {
-                            consecutive_misses += 1;
-                            shared.missed.fetch_add(1, Ordering::Relaxed);
-                            if consecutive_misses >= RESYNC_AFTER_MISSES {
-                                shared.resyncs.fetch_add(1, Ordering::Relaxed);
+                            if seq_diff(high, *next_seq) < 0 {
+                                // Ahead of every arrival — the chunk is
+                                // still in flight. Pause WITHOUT consuming:
+                                // output silence and wait, so a slightly
+                                // fast receiver inserts silence instead of
+                                // permanently skipping the audio.
                                 consecutive_misses = 0;
-                                transition = Some(State::Buffering { anchor: None });
+                                shared.starved.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                // Sent but missing (loss or gap): skip it.
+                                *next_seq = next_seq.wrapping_add(1);
+                                consecutive_misses += 1;
+                                shared.missed.fetch_add(1, Ordering::Relaxed);
+                                if consecutive_misses >= RESYNC_AFTER_MISSES {
+                                    shared.resyncs.fetch_add(1, Ordering::Relaxed);
+                                    consecutive_misses = 0;
+                                    transition = Some(State::Buffering { anchor: None });
+                                }
                             }
                             silence
                         }
@@ -421,12 +449,13 @@ pub fn run(cfg: RecvConfig) -> ! {
                     State::Buffering { .. } => 0,
                 };
                 println!(
-                    "[recv] rx={} played={} concealed={} skipped={} resyncs={} ignored={} buffered~{}ms",
+                    "[recv] rx={} played={} concealed={} skipped={} resyncs={} starved={} ignored={} buffered~{}ms",
                     shared.received.load(Ordering::Relaxed),
                     shared.played.load(Ordering::Relaxed),
                     shared.missed.load(Ordering::Relaxed),
                     shared.skip_forwards.load(Ordering::Relaxed),
                     shared.resyncs.load(Ordering::Relaxed),
+                    shared.starved.load(Ordering::Relaxed),
                     shared.ignored.load(Ordering::Relaxed),
                     fill,
                 );
@@ -501,6 +530,11 @@ fn spawn_tcp_audio_thread(shared: &Arc<Shared>) {
             };
             println!("[recv] tcp connected to {target}");
             stream.set_nodelay(true).ok();
+            // A deep receive buffer keeps the sender's window open through
+            // WiFi stalls instead of forcing it to stall on a full queue.
+            socket2::SockRef::from(&stream)
+                .set_recv_buffer_size(1 << 20)
+                .ok();
             stream
                 .set_read_timeout(Some(Duration::from_millis(300)))
                 .ok();
