@@ -10,7 +10,7 @@ Restart=on-failure
 RestartSec=2
 # the capture loop idles at 0% CPU inside a blocking read when nothing plays;
 # these are just belt-and-suspenders
-CPUWeight=20
+CPUWeight=100
 MemoryMax=50M
 
 [Install]

@@ -8,7 +8,7 @@ Wants=pipewire-pulse.service
 ExecStart=%h/.local/bin/lanaudio recv
 Restart=on-failure
 RestartSec=2
-CPUWeight=20
+CPUWeight=100
 MemoryMax=50M
 
 [Install]

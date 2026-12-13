@@ -6,12 +6,11 @@
 //! neither knows nor cares which a receiver picked. Presence is announced by
 //! broadcast so receivers can discover this machine with zero configuration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,23 +24,28 @@ use crate::util;
 const SUBSCRIBER_TTL: Duration = Duration::from_secs(10);
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(3);
 
-/// Per-connection queue depth: 400 chunks = 2 s of audio. A TCP receiver
-/// backed up further than that is seconds behind real time, so the
-/// connection is dropped and it resyncs fresh instead of playing stale audio.
-const TCP_QUEUE_DEPTH: usize = 400;
+/// Per-connection backlog: 600 chunks = 3 s of audio. A receiver that falls
+/// behind loses its OLDEST queued audio — the receiver skip-forwards over
+/// the gap — which is far less disruptive than dropping the connection and
+/// making it resync from scratch.
+const TCP_QUEUE_DEPTH: usize = 600;
+
+/// Packets drained per write() call. Batching turns ~200 tiny writes/s into
+/// a few large ones — fewer, fuller TCP segments on the wire.
+const TCP_BATCH_PACKETS: usize = 128;
 
 struct Shared {
     udp_subs: Mutex<HashMap<SocketAddr, Instant>>,
-    tcp_subs: Mutex<HashMap<u64, SyncSender<[u8; PACKET_BYTES]>>>,
+    tcp_subs: Mutex<HashMap<u64, Arc<TcpQueue>>>,
     next_tcp_id: AtomicU64,
     packets_sent: AtomicU64,
     bytes_sent: AtomicU64,
 }
 
 impl Shared {
-    fn add_tcp(&self, tx: SyncSender<[u8; PACKET_BYTES]>) -> u64 {
+    fn add_tcp(&self, queue: Arc<TcpQueue>) -> u64 {
         let id = self.next_tcp_id.fetch_add(1, Ordering::Relaxed);
-        self.tcp_subs.lock().unwrap().insert(id, tx);
+        self.tcp_subs.lock().unwrap().insert(id, queue);
         id
     }
 
@@ -237,17 +241,13 @@ pub fn run(
                 }
             }
 
-            // Offer the packet to every TCP receiver. A full queue means the
-            // receiver is seconds behind — drop it so it can resync.
+            // Offer the packet to every TCP receiver. A receiver that falls
+            // behind loses its oldest queued audio; it skip-forwards over the
+            // gap instead of suffering a reconnect and rebuffer.
             {
-                let mut tcps = shared.tcp_subs.lock().unwrap();
-                let before = tcps.len();
-                tcps.retain(|_, tx| tx.try_send(packet).is_ok());
-                if tcps.len() < before {
-                    println!(
-                        "[send] dropped {} tcp receiver(s) that fell too far behind",
-                        before - tcps.len()
-                    );
+                let tcps = shared.tcp_subs.lock().unwrap();
+                for q in tcps.values() {
+                    q.push(packet);
                 }
                 sent |= !tcps.is_empty();
             }
@@ -275,16 +275,78 @@ pub fn run(
     }
 }
 
+/// Per-receiver backlog with drop-oldest overflow. The capture loop appends
+/// every chunk; the writer thread drains it in batches. A condvar keeps an
+/// idle connection at zero wakeups.
+struct TcpQueue {
+    inner: Mutex<VecDeque<[u8; PACKET_BYTES]>>,
+    not_empty: Condvar,
+    closed: AtomicBool,
+}
+
+impl TcpQueue {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(VecDeque::with_capacity(TCP_QUEUE_DEPTH)),
+            not_empty: Condvar::new(),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn push(&self, pkt: [u8; PACKET_BYTES]) {
+        let mut q = self.inner.lock().unwrap();
+        if q.len() >= TCP_QUEUE_DEPTH {
+            q.pop_front();
+        }
+        let was_empty = q.is_empty();
+        q.push_back(pkt);
+        if was_empty {
+            self.not_empty.notify_one();
+        }
+    }
+
+    /// Block until at least one packet is queued, then drain up to `max`
+    /// packets into `out` (the caller clears it after each write).
+    /// Returns false once closed and fully drained.
+    fn read_batch(&self, out: &mut Vec<u8>, max: usize) -> bool {
+        let mut q = self.inner.lock().unwrap();
+        loop {
+            if !q.is_empty() {
+                for _ in 0..q.len().min(max) {
+                    out.extend_from_slice(&q.pop_front().unwrap());
+                }
+                return true;
+            }
+            if self.closed.load(Ordering::Acquire) {
+                return false;
+            }
+            q = self.not_empty.wait(q).unwrap();
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.not_empty.notify_all();
+    }
+}
+
 fn spawn_tcp_writer(mut stream: TcpStream, shared: Arc<Shared>) {
     stream.set_nodelay(true).ok();
-    let (tx, rx) = mpsc::sync_channel::<[u8; PACKET_BYTES]>(TCP_QUEUE_DEPTH);
-    let id = shared.add_tcp(tx);
+    // Deep buffers ride out WiFi stalls; the backlog above absorbs them.
+    socket2::SockRef::from(&stream)
+        .set_send_buffer_size(1 << 20)
+        .ok();
+    let queue = Arc::new(TcpQueue::new());
+    let id = shared.add_tcp(Arc::clone(&queue));
     thread::spawn(move || {
-        while let Ok(pkt) = rx.recv() {
-            if stream.write_all(&pkt).is_err() {
+        let mut batch = Vec::with_capacity(TCP_BATCH_PACKETS * PACKET_BYTES);
+        while queue.read_batch(&mut batch, TCP_BATCH_PACKETS) {
+            if stream.write_all(&batch).is_err() {
                 break;
             }
+            batch.clear();
         }
+        queue.close();
         shared.remove_tcp(id);
     });
 }
@@ -295,4 +357,58 @@ fn make_session_id() -> u32 {
         .map(|d| d.subsec_nanos() ^ (d.as_secs() as u32))
         .unwrap_or(0x5eed);
     nanos ^ std::process::id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkt(tag: u32) -> [u8; PACKET_BYTES] {
+        let mut p = [0u8; PACKET_BYTES];
+        p[..4].copy_from_slice(&tag.to_le_bytes());
+        p
+    }
+
+    fn tags(batch: &[u8]) -> Vec<u32> {
+        batch
+            .chunks(PACKET_BYTES)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    }
+
+    #[test]
+    fn tcp_queue_drains_in_fifo_order() {
+        let q = TcpQueue::new();
+        for i in 0..4u32 {
+            q.push(pkt(i));
+        }
+        let mut out = Vec::new();
+        assert!(q.read_batch(&mut out, 8));
+        assert_eq!(tags(&out), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn tcp_queue_drops_oldest_when_full() {
+        let q = TcpQueue::new();
+        for i in 0..(TCP_QUEUE_DEPTH as u32 + 10) {
+            q.push(pkt(i));
+        }
+        let mut out = Vec::new();
+        q.read_batch(&mut out, TCP_QUEUE_DEPTH * 2);
+        let t = tags(&out);
+        assert_eq!(t.len(), TCP_QUEUE_DEPTH);
+        assert_eq!(t[0], 10);
+        assert_eq!(t[TCP_QUEUE_DEPTH - 1], TCP_QUEUE_DEPTH as u32 + 9);
+    }
+
+    #[test]
+    fn tcp_queue_close_drains_then_reports_closed() {
+        let q = TcpQueue::new();
+        q.push(pkt(1));
+        q.close();
+        let mut out = Vec::new();
+        assert!(q.read_batch(&mut out, 8));
+        assert_eq!(tags(&out), vec![1]);
+        assert!(!q.read_batch(&mut out, 8));
+    }
 }
